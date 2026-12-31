@@ -60,6 +60,9 @@ The application follows a structured 8-step data processing pipeline:
 - `import_parquet()`: Parquet file handling
 - `settings_import()`: Configuration file parsing
 
+### Morgenbrief-Übergabe
+`morgenbrief_export.py` (letzter Schritt in `depot.py`) schreibt `Finance_Output\morgenbrief_depot.json` für `_Batchprozesse\morgenbrief\depot_vorskript.py`. Formatänderungen: Feld `version` erhöhen und das Vorskript anpassen. Test: `python tests/test_morgenbrief_export.py`
+
 ### Data Transformation Functions
 - `df_to_eom()`: Reduce to month-end data points
 - `df_to_eoy()`: Reduce to year-end data points

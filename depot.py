@@ -8,6 +8,7 @@ from openpyxl import Workbook
 from openpyxl.utils.dataframe import dataframe_to_rows
 import importlib
 import holidays
+from morgenbrief_export import export_morgenbrief
 
 # Telegram-Meldung (nur auf dem HauServer vorhanden; fehlt sie, laeuft depot ohne Meldung)
 SHARED_DIR = r"D:\Dataserver\_Batchprozesse\_shared"
@@ -2833,5 +2834,5 @@ if __name__ == "__main__":
             format_excel_as_table_with_freeze((settings or {}).get("Export", {}).get("depots_fuer_finance_to_excel", {}).get("filename", ""), logger)
             format_excel_columns((settings or {}).get("Export", {}).get("depots_fuer_finance_to_excel", {}).get("filename", ""), ["DD.MM.YY","#,##0.00"], logger, [12,12])
 
-
-        
+    # 22. Übergabe an den Morgenbrief (Wertveränderung gegen Vortag, Vormonat, Vorjahr)
+    export_morgenbrief(settings, values_day_df, instruments_df, logger)

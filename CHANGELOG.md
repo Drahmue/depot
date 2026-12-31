@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-31 — Übergabe an den Morgenbrief (morgenbrief MB-14)
+
+- Neues Modul `morgenbrief_export.py`, Aufruf am Ende von `depot.py` (Schritt 22). Schreibt `Finance_Output\morgenbrief_depot.json`; Schalter `morgenbrief_to_json` in `depot.ini` (Vorlage ergänzt). Ein Fehler hier wird geloggt und bricht den Lauf nicht ab.
+- Inhalt: Wertveränderung gegen vorigen Handelstag, Ende Vormonat und 31.12. des Vorjahres, zerlegt in Käufe − Verkäufe + Kurseffekt; Summen je Gruppe (Wertpapiere/Gold/Bitcoin, Liquide, Deferred Compensation nach Spalte `Klasse`) und je Anlage.
+- Stichtag = letzter Handelstag mit echten Kursen für mindestens die Hälfte der gehaltenen Anlagen, weil der Vortageskurs um 05:00 manchmal fehlt (z. B. 30. und 31.12.).
+- Kauf/Verkauf nach Vorzeichen der Stückzahl; falsches Vorzeichen, fehlender oder unplausibler Transaktionswert → Warnung.
+- Datenkorrektur in `bookings.xlsx` (durch Nutzer): vier Verkäufe hatten einen negativen `transaction_value_at_price` (A0RPWH 06.02. und 13.02., BASF11 und 263529 10.07.2026) und zählten dadurch doppelt als Verlust. Noch offen: DC-Einbuchungen (GUZ*) vom 01.03.2026 mit positivem Vorzeichen, betrifft die Gewinn- und Renditeberichte, nicht die Übergabe.
+- Tests: `tests/test_morgenbrief_export.py` (18, offline).
+
 ## 2026-08-29 — Fehlende Kurse für 28.8. durch abgelaufenes Service-Account-Passwort + stille NaN-Übernahme
 
 **Beobachtung:**

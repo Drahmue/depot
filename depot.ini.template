@@ -68,6 +68,7 @@ fees_bank_to_excel = {"enabled": True, "filename": "D:\\Dataserver\\Dummy\\Finan
 depots_fuer_finance_to_excel = {"enabled": True, "filename": "D:\\Dataserver\\Dummy\\Finance_Output\\depots_fuer_finance_report.xlsx", "column_formats": ["DD.MM.YY", "#,##0.00"], "column_widths": [12, 14]}
 depotauszug_to_excel = {"enabled": True, "filename": "D:\\Dataserver\\Dummy\\Finance_Output\\depotauszug_export.xlsx", "column_formats": ["Text", "Text", "#,##0.00"], "column_widths": [15, 20, 14]}
 buy_sell_to_excel = {"enabled": True, "filename": "D:\\Dataserver\\Dummy\\Finance_Output\\buy_sell.xlsx", "column_formats": ["DD.MM.YY", "Text", "#,##0.00"], "column_widths": [12, 15, 14]}
+morgenbrief_to_json = {"enabled": True, "filename": "D:\\Dataserver\\Dummy\\Finance_Output\\morgenbrief_depot.json"}
 
 [Output]
 screen = True
