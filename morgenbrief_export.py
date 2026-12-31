@@ -4,7 +4,8 @@ mit Käufen, Verkäufen und Kurseffekt, je Gruppe und je Anlage, als JSON-Datei.
 
 Zerlegung:  Wert neu - Wert alt = Käufe - Verkäufe + Kurseffekt
 Rendite:    zeitgewichtet (TWR) nur für Wertpapiere, mit Ausschüttungen, nach Gebühren und Steuern;
-            Tagesrendite = Tagesgewinn / (Wert am Vortag + Käufe des Tages)
+            Tagesrendite = Kursbewegung des Altbestands / Wert am Vortag
+                           + übriger Tagesgewinn / (Wert am Vortag + Käufe des Tages)
 Stichtag:   letzter Handelstag, für den mindestens die Hälfte der gehaltenen Anlagen mit Ticker
             einen echten Kurs hat (um 05:00 fehlt der Vortageskurs manchmal noch).
 """
@@ -50,16 +51,19 @@ def read_income(filename: str) -> pd.DataFrame:
     return df.loc[df["betrag"] != 0, ["date", "wkn", "betrag"]].reset_index(drop=True)
 
 
-def time_weighted_return(values: pd.Series, trades: pd.DataFrame, income: pd.DataFrame,
+def time_weighted_return(values: pd.DataFrame, prices: pd.DataFrame, trades: pd.DataFrame, income: pd.DataFrame,
                          start: pd.Timestamp, end: pd.Timestamp) -> float:
     """
     Zeitgewichtete Rendite im Zeitraum (start, end] als Produkt der Tagesrenditen minus 1.
 
     Käufe und Verkäufe verändern die Rendite nicht. Tage ohne Kapital zählen mit 0.
-    values: Tageswerte (alle Kalendertage); trades: date, kauf, verkauf; income: date, betrag.
+    values, prices: Tageswerte und aufgefüllte Kurse je WKN (alle Kalendertage); trades: date, kauf, verkauf; income: date, betrag.
     """
     days = pd.date_range(start, end)
-    value = values.reindex(days).fillna(0)
+    parts = values.reindex(days).fillna(0)
+    value = parts.sum(axis=1)
+    moves = prices.reindex(index=days, columns=parts.columns).pct_change(fill_method=None).fillna(0)
+    hold = (parts.shift(1) * moves).sum(axis=1)      # Kursbewegung des Altbestands
 
     def per_day(df: pd.DataFrame, col: str) -> pd.Series:
         return df.groupby(pd.to_datetime(df["date"]).dt.normalize())[col].sum().reindex(days).fillna(0).astype(float)
@@ -68,7 +72,8 @@ def time_weighted_return(values: pd.Series, trades: pd.DataFrame, income: pd.Dat
     before = value.shift(1)
     gain = value - before - buy + sell + per_day(income, "betrag")
     capital = before + buy
-    daily = (gain / capital.where(capital > 0)).iloc[1:].fillna(0)
+    daily = (hold / before.where(before > 0)).fillna(0) + ((gain - hold) / capital.where(capital > 0)).fillna(0)
+    daily = daily.iloc[1:]
     return float((1 + daily).prod() - 1)
 
 
@@ -153,7 +158,8 @@ def build_handover(values_day: pd.DataFrame, prices: pd.DataFrame, bookings: pd.
 
     days = pd.date_range(prices.index.get_level_values("date").min(), stichtag)
     real = prices["price"].dropna().unstack("wkn")
-    ffill = real.reindex(days).ffill().stack()
+    filled = real.reindex(days).ffill()
+    ffill = filled.stack()
     trades, warnings = classify_bookings(bookings, ffill, groups, min(refs[p] for p in periods), stichtag)
 
     for wkn in held:
@@ -178,7 +184,7 @@ def build_handover(values_day: pd.DataFrame, prices: pd.DataFrame, bookings: pd.
             buy, sell = float(t["kauf"].sum()), float(t["verkauf"].sum())
             result.update(kaeufe=round(buy, 2), verkaeufe=round(sell, 2), kurseffekt=round(diff - buy + sell, 2))
             result["rendite"] = round(time_weighted_return(
-                table[wkns].fillna(0).sum(axis=1), trades[trades["wkn"].isin(wkns)],
+                table[wkns], filled, trades[trades["wkn"].isin(wkns)],
                 income[income["wkn"].isin(wkns)], ref, stichtag), 6)
         return result
 

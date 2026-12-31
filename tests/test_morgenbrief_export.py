@@ -101,6 +101,8 @@ check("11c Teilverkauf ändert TWR nicht", abs(twr(scenario(ETF + [("2026-12-10"
 check("11d Ausschüttung zählt mit", abs(twr(scenario(ETF, income=[("2026-12-29", "etf", 11.0)]), "vortag") - 21 / 1100) < 1e-6)
 check("11e Komplettverkauf mit Verlust zählt", abs(twr(scenario(ETF + [("2026-12-10", "etf", "a", -10, 1045)] + BASE[1:2]))
       - ((1600 / 1500) * (1 - 55 / 1600) - 1)) < 1e-6)
+r2 = scenario(ETF + [("2026-12-01", "etf", "a", 90, -9900)])
+check("11g Kauf am Tag einer Kursbewegung verwässert nicht", abs(twr(r2) - 0.11) < 1e-6)
 check("11f Liquide und DC ohne Rendite", "rendite" not in r["summen"]["liquide"]["vortag"] and "rendite" not in r["summen"][m.DC]["vortag"])
 
 with tempfile.TemporaryDirectory() as tmp:

@@ -25,6 +25,11 @@ except ImportError:
 PRICE_RETRY_DAYS = 10
 PRICE_STALE_TRADING_DAYS = 3
 
+# Renditen: Tage mit weniger eingesetztem Kapital (Euro) zählen nicht (Restbeträge)
+YIELD_MIN_CAPITAL = 0.5
+# Tagesgeld: Jahresrendite = Nettozins / Durchschnittsbestand (Zinsen kommen oft erst nach der Auszahlung)
+YIELD_ACCOUNT_WKNS = ['cm']
+
 
 # ALLGEMEINE FUNKTIONEN
 
@@ -1089,7 +1094,102 @@ def values_region_month(values_month, instruments_region, logger):
     return result_df
 
 # Tagespofitabilität aus Wertänderung der Tageswert
-def yield_day_from_values_day(gains_losses_before_fees_taxes_day_df, values_day_df, logger):
+def transaction_value_complete(filename, prices_df, logger):
+    """
+    Liest die Transaktionswerte je Tag und WKN und ergänzt fehlende mit -(delta * Kurs).
+
+    Ohne Ergänzung zählen Bestandsänderungen ohne Transaktionswert (Tagesgeld, Festgeld,
+    wiederangelegte Zinsen) als Kursgewinn. Wird nur für die Renditen verwendet.
+
+    Rückgabe:
+        DataFrame: MultiIndex (date, wkn), Spalte 'transaction_value_at_price'
+    """
+    df = pd.read_excel(filename, usecols=[0, 1, 2, 3, 7])
+    df.columns = ['date', 'wkn', 'bank', 'delta', 'transaction_value_at_price']
+    df = df.dropna(subset=['date', 'wkn', 'bank'])
+    df['wkn'] = df['wkn'].str.lower()
+    price = prices_df['price'].reindex(pd.MultiIndex.from_frame(df[['date', 'wkn']])).to_numpy()
+    missing = df['transaction_value_at_price'].isna() & (df['delta'].fillna(0) != 0)
+    df['transaction_value_at_price'] = df['transaction_value_at_price'].where(~missing, -df['delta'] * price)
+    logger.info(f"Transaktionswerte für Renditen: {int(missing.sum())} fehlende mit Stückzahl x Kurs ergänzt")
+    df = df.dropna(subset=['transaction_value_at_price'])
+    return df.groupby(['date', 'wkn'])[['transaction_value_at_price']].sum()
+
+
+def yield_price_day(gains_losses_df, values_day_df, transaction_value_df, prices_df):
+    """
+    Kursrendite je Tag und WKN aus zwei Teilen:
+    - Kursbewegung des Altbestands (Kurs heute / Kurs gestern - 1), unabhängig von Umsätzen des Tages
+    - Handelseffekt (Ausführungskurs gegen Schlusskurs), bezogen auf Wert am Vortag + Käufe
+
+    Rückgabe:
+        Series: MultiIndex (date, wkn)
+    """
+    values = values_day_df['value'].sort_index()
+    before = values.groupby(level='wkn').shift(1).fillna(0)
+    price = prices_df['price'].reindex(values.index)
+    move = (price / price.groupby(level='wkn').shift(1) - 1).replace([np.inf, -np.inf], np.nan).fillna(0)
+    move = move.where(before >= YIELD_MIN_CAPITAL, 0)
+    gains = gains_losses_df['gains_losses_before_fees_taxes'].reindex(values.index).fillna(0)
+    capital = yield_capital(values_day_df, transaction_value_df)
+    trade = ((gains - before * move) / capital.where(capital >= YIELD_MIN_CAPITAL)).fillna(0)
+    trade = trade.where(trade.abs() > 1e-12, 0)   # Rundungsreste
+    return move + trade
+
+
+def yield_capital(values_day_df, transaction_value_df):
+    """
+    Eingesetztes Kapital je Tag und WKN als Nenner der Tagesrendite:
+    Wert am Vortag + Käufe des Tages (Käufe = negativer Transaktionswert).
+
+    Rückgabe:
+        Series: MultiIndex (date, wkn)
+    """
+    values = values_day_df['value'].sort_index()
+    before = values.groupby(level='wkn').shift(1).fillna(0)
+    buys = (-transaction_value_df['transaction_value_at_price']).clip(lower=0)
+    return before + buys.reindex(values.index).fillna(0)
+
+
+def account_yield_year(values_day_df, interest_dividends_df, fees_df, taxes_df):
+    """
+    Jahresrendite für Tagesgeld (YIELD_ACCOUNT_WKNS): Erträge, Gebühren und Steuern des Kalenderjahres
+    geteilt durch den Durchschnittsbestand der Tage mit Guthaben. Nicht auf 12 Monate hochgerechnet.
+
+    Rückgabe:
+        DataFrame: MultiIndex (year, wkn), Spalten yield_price (immer 0), yield_dividends, yield_fees,
+                   yield_taxes, yield_total
+    """
+    def per_year(df, col, how):
+        s = df[col][df.index.get_level_values('wkn').isin(YIELD_ACCOUNT_WKNS)]
+        years = pd.to_datetime(s.index.get_level_values('date')).year.rename('year')
+        return s.groupby([years, s.index.get_level_values('wkn')]).agg(how)
+
+    average = per_year(values_day_df[values_day_df['value'] > 0], 'value', 'mean')
+    result = pd.DataFrame({'yield_price': 0.0}, index=average.index)
+    for name, df, col in [('yield_dividends', interest_dividends_df, 'interest_dividends'),
+                          ('yield_fees', fees_df, 'fees'), ('yield_taxes', taxes_df, 'taxes')]:
+        result[name] = (per_year(df, col, 'sum').reindex(average.index).fillna(0) / average).astype(float)
+    result['yield_total'] = result.sum(axis=1)
+    return result
+
+
+def account_yield_replace(annual, years, account_yield_df, columns):
+    """
+    Ersetzt in einer Jahrestabelle die Werte der Tagesgeld-WKNs.
+
+    annual: DataFrame mit wkn als Indexebene oder Spalte; years: Jahr je Zeile;
+    columns: Zielspalte -> Spalte in account_yield_df
+    """
+    wkns = annual['wkn'] if 'wkn' in annual.columns else annual.index.get_level_values('wkn')
+    for pos, key in enumerate(zip(years, wkns)):
+        if key in account_yield_df.index:
+            for target, source in columns.items():
+                annual.iloc[pos, annual.columns.get_loc(target)] = account_yield_df.at[key, source]
+    return annual
+
+
+def yield_day_from_values_day(gains_losses_before_fees_taxes_day_df, values_day_df, transaction_value_df, prices_df, logger):
 
     """
     Berechnet die tägliche Rendite (Yield) pro WKN und Tag.
@@ -1103,18 +1203,7 @@ def yield_day_from_values_day(gains_losses_before_fees_taxes_day_df, values_day_
         DataFrame: DataFrame mit MultiIndex (date, wkn) und Spalte 'yield', die die tägliche Rendite angibt.
     """
     try:
-        # Nur Werte verwenden, die im Index von values_day enthalten sind
-        gains_loss_filtered_df = gains_losses_before_fees_taxes_day_df.loc[
-            gains_losses_before_fees_taxes_day_df.index.intersection(values_day_df.index)
-        ]
-
-        # Werte-DataFrame kopieren (für Sicherheit)
-        values_filtered_df = values_day_df.copy()
-
-        # Berechnung: Gewinn/Verlust relativ zum Depotwert
-        yield_series = (
-            gains_loss_filtered_df['gains_losses_before_fees_taxes'] / values_filtered_df['value']
-        ).replace([np.inf, -np.inf], np.nan).fillna(0)
+        yield_series = yield_price_day(gains_losses_before_fees_taxes_day_df, values_day_df, transaction_value_df, prices_df)
 
         return yield_series.to_frame(name='yield')
     
@@ -1124,7 +1213,7 @@ def yield_day_from_values_day(gains_losses_before_fees_taxes_day_df, values_day_
 
 
 # Kumulierte Jahres Profitabilität über TWR Formel: (Produkt Reihe (1+Tagesprofitabilität))-1
-def yield_year_from_values_day(yield_excl_div_day, values_day, logger):
+def yield_year_from_values_day(yield_excl_div_day, values_day, account_yield_df, logger):
     """
     Berechnet die kumulierte Rendite vom ersten bis zum letzten Tag eines Jahres je WKN.
     Gruppiert wird nach dem jeweils letzten berücksichtigten Datum je Jahr und WKN.
@@ -1148,8 +1237,8 @@ def yield_year_from_values_day(yield_excl_div_day, values_day, logger):
         # Join mit values_day (für Bestandsprüfung)
         yield_and_value = yield_excl_div_day.join(values_day[['value']], how='inner')
 
-        # Nur Tage mit positivem Bestand
-        yield_and_value = yield_and_value[yield_and_value['value'] > 0]
+        # Tage mit Bestand, dazu der Tag des Komplettverkaufs (Bestand 0, aber Rendite)
+        yield_and_value = yield_and_value[(yield_and_value['value'] > 0) | (yield_and_value['yield'] != 0)]
 
         # Extrahiere Jahr separat für Gruppierung
         yield_and_value['year'] = yield_and_value.index.get_level_values('date').year
@@ -1173,7 +1262,9 @@ def yield_year_from_values_day(yield_excl_div_day, values_day, logger):
             lambda x: np.prod(1 + x) - 1
         )
 
-        return result.to_frame(name='annual_yield')
+        result = result.to_frame(name='annual_yield')
+        return account_yield_replace(result, result.index.get_level_values('last_date').year, account_yield_df,
+                                     {'annual_yield': 'yield_price'})
 
     except Exception as e:
         logger.error(f"Fehler beim Berechnen der jährlichen kumulierten Rendite: {e}")
@@ -1181,7 +1272,7 @@ def yield_year_from_values_day(yield_excl_div_day, values_day, logger):
 
 
 # Renditekomponenten detailliert: Kursrendite, Dividenden, Gebühren, Steuern, Gesamtrendite
-def yield_components_day(gains_losses_before_fees_taxes_df, fees_df, taxes_df, interest_dividends_df, values_day_df, transaction_value_at_price_df, logger):
+def yield_components_day(gains_losses_before_fees_taxes_df, fees_df, taxes_df, interest_dividends_df, values_day_df, transaction_value_at_price_df, prices_df, logger):
     """
     Berechnet die detaillierten Renditekomponenten pro WKN und Tag.
     Trennt die Gesamtrendite in ihre Bestandteile auf:
@@ -1191,9 +1282,8 @@ def yield_components_day(gains_losses_before_fees_taxes_df, fees_df, taxes_df, i
     - yield_taxes: Belastung durch Steuern (negativ)
     - yield_total: Gesamtrendite (Summe aller Komponenten)
 
-    Bei großen Transaktionen (Käufe/Verkäufe) werden Gebühren und Steuern
-    auf den Transaktionswert bezogen, nicht auf den End-Portfoliowert,
-    um extreme Prozentsätze zu vermeiden.
+    Kursrendite siehe yield_price_day; Nenner der übrigen Komponenten ist das eingesetzte Kapital:
+    Wert am Vortag + Käufe des Tages.
 
     Parameter:
         gains_losses_before_fees_taxes_df (DataFrame): MultiIndex (date, wkn), Spalte 'gains_losses_before_fees_taxes'
@@ -1264,36 +1354,17 @@ def yield_components_day(gains_losses_before_fees_taxes_df, fees_df, taxes_df, i
             else:
                 result[col] = result[col].fillna(0.0)
 
-        # Prüfen auf Division durch Null
-        zero_values = result['value'] == 0
-        if zero_values.any():
-            count_zeros = zero_values.sum()
-            logger.warning(f"{count_zeros} Einträge mit value=0 gefunden - setze Rendite auf 0.0")
+        # Renditekomponenten berechnen, Nenner: Wert am Vortag + Käufe des Tages.
+        # Tage ohne Kapital zählen mit 0; ein Komplettverkauf zählt mit.
+        for col in ['yield_price', 'yield_dividends', 'yield_fees', 'yield_taxes']:
+            result[col] = 0.0
 
-        # Renditekomponenten berechnen (nur wo value > 0)
-        result['yield_price'] = 0.0
-        result['yield_dividends'] = 0.0
-        result['yield_fees'] = 0.0
-        result['yield_taxes'] = 0.0
+        denominator = yield_capital(values_day_filtered, result[['transaction_value_at_price']]).reindex(result.index)
+        valid_denominator_mask = denominator >= YIELD_MIN_CAPITAL
 
-        non_zero_mask = result['value'] > 0
-
-        # Intelligente Nenner-Wahl für alle Rendite-Komponenten
-        # Bei großen Transaktionen (|transaction| > 50% des Portfoliowerts) nutze Transaktionswert als Nenner
-        # um extreme Prozentsätze bei fast vollständigen Verkäufen zu vermeiden
-        abs_transaction = result['transaction_value_at_price'].abs()
-
-        # Bestimme den Nenner: transaction_value wenn groß, sonst value
-        denominator = result['value'].copy()
-        large_transaction_mask = (abs_transaction > result['value'] * 0.5) & (abs_transaction > 0)
-        denominator.loc[large_transaction_mask] = abs_transaction.loc[large_transaction_mask]
-
-        # Berechne alle Komponenten mit intelligentem Nenner
-        valid_denominator_mask = (denominator > 0) & non_zero_mask
-
-        result.loc[valid_denominator_mask, 'yield_price'] = (
-            result.loc[valid_denominator_mask, 'gains_losses_before_fees_taxes'] / denominator.loc[valid_denominator_mask]
-        )
+        result['yield_price'] = yield_price_day(
+            gains_losses_filtered, values_day_filtered, result[['transaction_value_at_price']], prices_df
+        ).reindex(result.index)
         result.loc[valid_denominator_mask, 'yield_dividends'] = (
             result.loc[valid_denominator_mask, 'interest_dividends'] / denominator.loc[valid_denominator_mask]
         )
@@ -1303,10 +1374,6 @@ def yield_components_day(gains_losses_before_fees_taxes_df, fees_df, taxes_df, i
         result.loc[valid_denominator_mask, 'yield_taxes'] = (
             result.loc[valid_denominator_mask, 'taxes'] / denominator.loc[valid_denominator_mask]
         )
-
-        # Logging für große Transaktionen
-        if large_transaction_mask.sum() > 0:
-            logger.info(f"{large_transaction_mask.sum()} Einträge mit großen Transaktionen erkannt - nutze Transaktionswert als Nenner für alle Komponenten")
 
         # Gesamtrendite = Summe aller Komponenten
         result['yield_total'] = (
@@ -1343,7 +1410,7 @@ def yield_components_day(gains_losses_before_fees_taxes_df, fees_df, taxes_df, i
 
 
 # Kumulierte Jahresrendite für alle Renditekomponenten
-def yield_components_year(yield_components_day_df, values_day_df, logger):
+def yield_components_year(yield_components_day_df, values_day_df, account_yield_df, logger):
     """
     Berechnet die kumulierte jährliche Rendite für alle Renditekomponenten.
     Verwendet die Time-Weighted Return (TWR) Formel: Produkt(1 + tägliche_rendite) - 1
@@ -1385,8 +1452,8 @@ def yield_components_year(yield_components_day_df, values_day_df, logger):
         # Join mit values_day (für Bestandsprüfung)
         yield_and_value = yield_comp.join(values_day_df[['value']], how='inner')
 
-        # Nur Tage mit positivem Bestand
-        yield_and_value = yield_and_value[yield_and_value['value'] > 0]
+        # Tage mit Bestand, dazu der Tag des Komplettverkaufs (Bestand 0, aber Rendite)
+        yield_and_value = yield_and_value[(yield_and_value['value'] > 0) | (yield_and_value[required_columns] != 0).any(axis=1)]
 
         if yield_and_value.empty:
             raise ValueError("Keine Einträge mit positivem Bestand gefunden")
@@ -1421,6 +1488,9 @@ def yield_components_year(yield_components_day_df, values_day_df, logger):
             'annual_yield_total': grouped['yield_total'].apply(calculate_twr)
         })
 
+        result = account_yield_replace(result, result.index.get_level_values('last_date').year, account_yield_df,
+                                       {f'annual_{col}': col for col in required_columns})
+
         logger.info(f"Jährliche Renditekomponenten erfolgreich berechnet: {len(result)} Jahres-WKN-Kombinationen")
         logger.info(f"Durchschnittliche jährliche Gesamtrendite: {result['annual_yield_total'].mean():.6f}")
 
@@ -1434,7 +1504,7 @@ def yield_components_year(yield_components_day_df, values_day_df, logger):
         raise
 
 
-def profitability_year_table(yield_components_day_df, values_day_df, logger):
+def profitability_year_table(yield_components_day_df, values_day_df, account_yield_df, logger):
     """
     Erstellt eine Profitabilitäts-Tabelle mit Jahren als Zeilen und verschachtelten Spalten pro WKN.
     Für jede WKN gibt es zwei Spalten: {wkn}_days (Anzahl gehaltene Tage) und {wkn}_yield (Jahresrendite).
@@ -1467,9 +1537,9 @@ def profitability_year_table(yield_components_day_df, values_day_df, logger):
         yield_comp = yield_comp[yield_comp.index.get_level_values('wkn').str.lower() != 'cash']
         logger.info("Cash ausgeschlossen von Profitabilitäts-Berechnung")
 
-        # Join mit values (nur Tage mit Bestand)
+        # Join mit values (Tage mit Bestand, dazu der Tag des Komplettverkaufs)
         yield_and_value = yield_comp.join(values_day_df[['value']], how='inner')
-        yield_and_value = yield_and_value[yield_and_value['value'] > 0]
+        yield_and_value = yield_and_value[(yield_and_value['value'] > 0) | (yield_and_value['yield_total'] != 0)]
 
         if yield_and_value.empty:
             raise ValueError("Keine Einträge mit positivem Bestand gefunden")
@@ -1481,7 +1551,7 @@ def profitability_year_table(yield_components_day_df, values_day_df, logger):
         df_reset = yield_and_value.reset_index()
 
         days_per_year_wkn = (
-            df_reset.groupby(['year', 'wkn'])
+            df_reset[df_reset['value'] > 0].groupby(['year', 'wkn'])
             .size()
             .reset_index(name='days_held')
         )
@@ -1496,9 +1566,11 @@ def profitability_year_table(yield_components_day_df, values_day_df, logger):
             .apply(calculate_twr)
             .reset_index(name='annual_yield')
         )
+        yield_per_year_wkn = account_yield_replace(yield_per_year_wkn, yield_per_year_wkn['year'], account_yield_df,
+                                                   {'annual_yield': 'yield_total'})
 
         # Merge days und yield
-        combined = days_per_year_wkn.merge(yield_per_year_wkn, on=['year', 'wkn'])
+        combined = days_per_year_wkn.merge(yield_per_year_wkn, on=['year', 'wkn'], how='right').fillna({'days_held': 0})
 
         # Pivot: Jahr als Index, WKN als Spalten (mit days und yield)
         result_list = []
@@ -2560,15 +2632,18 @@ if __name__ == "__main__":
     # gains_losses_after_fees_taxes_day_df
 
     # 7.7. Berechne tägliche Profitabilität pro WKN und Tag
-    #yield_excl_div_day_df = yield_day_from_values_day(unrealized_gains_losses_day_df, values_day_df)
-    yield_excl_div_day_df = yield_day_from_values_day(gains_losses_before_fees_taxes_day_df, values_day_df, logger)
+    # Für die Renditen werden fehlende Transaktionswerte ergänzt (Tagesgeld, Festgeld, wiederangelegte Zinsen)
+    transaction_value_yield_df = transaction_value_complete(bookings_filename, prices_df, logger)
+    gains_losses_yield_df = gains_losses_before_fees_taxes_day(values_day_df, transaction_value_yield_df)
+    account_yield_df = account_yield_year(values_day_df, interest_dividends_df, fees_df, taxes_df)
+    yield_excl_div_day_df = yield_day_from_values_day(gains_losses_yield_df, values_day_df, transaction_value_yield_df, prices_df, logger)
     if yield_excl_div_day_df is not None:
         export_2D_df_to_excel_format(yield_excl_div_day_df, (settings or {}).get("Export", {}).get("yield_excl_div_day_to_excel", {}), logger)
     else:
         logger.warning("Tägliche Profitabilität (Yield) konnte nicht erstellt werden.")
 
     # 7.8. Profitabilität YTD (kumulierte Profitabilität) über (Reihe (1+Tagesprofitabilität))-1
-    yield_excl_div_year_df = yield_year_from_values_day(yield_excl_div_day_df, values_day_df, logger)
+    yield_excl_div_year_df = yield_year_from_values_day(yield_excl_div_day_df, values_day_df, account_yield_df, logger)
     if yield_excl_div_year_df is not None:
         export_2D_df_to_excel_format(yield_excl_div_year_df, (settings or {}).get("Export", {}).get("yield_excl_div_year_to_excel", {}), logger)
         logger.info("Kumulative jährliche Rendite erfolgreich berechnet und exportiert.")
@@ -2579,12 +2654,13 @@ if __name__ == "__main__":
     try:
         logger.info("Berechne detaillierte Renditekomponenten...")
         yield_components_day_df = yield_components_day(
-            gains_losses_before_fees_taxes_day_df,
+            gains_losses_yield_df,
             fees_df,
             taxes_df,
             interest_dividends_df,
             values_day_df,
-            transaction_value_at_price_day_df,
+            transaction_value_yield_df,
+            prices_df,
             logger
         )
 
@@ -2613,6 +2689,7 @@ if __name__ == "__main__":
             yield_components_year_df = yield_components_year(
                 yield_components_day_df,
                 values_day_df,
+                account_yield_df,
                 logger
             )
 
@@ -2643,6 +2720,7 @@ if __name__ == "__main__":
             profitability_year_df = profitability_year_table(
                 yield_components_day_df,
                 values_day_df,
+                account_yield_df,
                 logger
             )
 

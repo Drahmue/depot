@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-31 — Renditeberichte korrigiert (`profitability_year`, `yield_*`)
+
+**Fehler:** Der Tagesgewinn wurde durch den Wert desselben Tages geteilt statt durch den des Vortages. Das summierte sich, die Jahresrenditen waren meist zu niedrig (2026 z. B. Xetra-Gold −17,6 % statt −11,4 %, BASF 8,5 % statt 16,0 %). Außerdem fiel der Tag eines Komplettverkaufs aus der Rechnung.
+
+**Neue Rechnung:**
+- Kursrendite (`yield_price_day`) = Kursbewegung des Altbestands (Kurs heute / Kurs gestern − 1) + Handelseffekt / (Wert am Vortag + Käufe). Dividenden, Gebühren, Steuern bezogen auf Wert am Vortag + Käufe (`yield_capital`). Ersetzt die Nenner-Wahl vom 2025-12-06.
+- Fehlende Transaktionswerte werden nur für die Renditen mit −(`delta` × Kurs) ergänzt (`transaction_value_complete`); wiederangelegte Zinsen zählen dort nicht mehr doppelt. `gains_losses_before_fees_taxes_day` und `transaction_value_at_price_day` unverändert.
+- Tagesgeld (`YIELD_ACCOUNT_WKNS`): Jahresrendite = Nettozins / Durchschnittsbestand der Tage mit Guthaben im Kalenderjahr, nicht hochgerechnet (`account_yield_year`). Tagesberichte für CM bleiben zeitgewichtet. Festgeld unverändert zeitgewichtet; Zinsen zählen im Jahr der Buchung.
+- `morgenbrief_export.py` nutzt dieselbe Formel (Vorjahr 9,97 % statt 9,99 %).
+
+**Prüfung:** 45 ganzjährig gehaltene Positionen gegen den reinen Kursverlauf, Abstand höchstens 2 Prozentpunkte. Tests: `tests/test_rendite.py` (11, offline).
+
+**Datenkorrektur `bookings.xlsx` (durch Nutzer, geprüft):** Verkäufe A0YEDG, DBX0NJ, A2DWBY vom 12.04.2023 waren netto gebucht, jetzt brutto; DBX0MF 04.09.2025 Zinsen von `transaction_value_at_price` nach `interest_dividends`. **Regel:** Transaktionswert immer brutto (Stück × Ausführungskurs), Steuern und Gebühren nur in ihren Spalten.
+
 ## 2026-12-31 — Übergabe an den Morgenbrief (morgenbrief MB-14)
 
 - Neues Modul `morgenbrief_export.py`, Aufruf am Ende von `depot.py` (Schritt 22). Schreibt `Finance_Output\morgenbrief_depot.json`; Schalter `morgenbrief_to_json` in `depot.ini` (Vorlage ergänzt). Ein Fehler hier wird geloggt und bricht den Lauf nicht ab.
@@ -8,8 +22,7 @@
 - Kauf/Verkauf nach Vorzeichen der Stückzahl; falsches Vorzeichen, fehlender oder unplausibler Transaktionswert → Warnung.
 - Datenkorrektur in `bookings.xlsx` (durch Nutzer): vier Verkäufe hatten einen negativen `transaction_value_at_price` (A0RPWH 06.02. und 13.02., BASF11 und 263529 10.07.2026) und zählten dadurch doppelt als Verlust.
 - Datenkorrektur GUZ* (Deferred Compensation, durch Nutzer, geprüft): `transaction_value_at_price` = −`delta` in allen 48 Zeilen (Einbuchungen 01.03. hatten Plus, 1-€-Buchungen 07.02. und Monatszinsen waren leer). Rendite 2026 nachgerechnet: GUZBASF 4,58 % statt 118,7 %, GUZSUN 0 % statt 200 %. **Regel:** Bei wiederangelegten Zinsen (Betrag in `delta` und `interest_dividends`) immer auch `transaction_value_at_price` = −`delta` eintragen, sonst zählen sie doppelt (Kursgewinn und Ertrag).
-- Rendite der Wertpapiere je Zeitraum (Feld `rendite`): zeitgewichtet, mit Ausschüttungen, nach Gebühren und Steuern; Tagesgewinn / (Wert am Vortag + Käufe).
-- **Offen, nicht geändert:** `yield_components_day()` teilt durch den Wert desselben Tages statt des Vortages; die Jahresrenditen in `profitability_year.xlsx` und `yield_*` fallen dadurch zu niedrig aus (2026 z. B. Xetra-Gold −17,6 % statt −11,4 %, Münchener Rück 5,5 % statt 10,3 %).
+- Rendite der Wertpapiere je Zeitraum (Feld `rendite`): zeitgewichtet, mit Ausschüttungen, nach Gebühren und Steuern; Formel wie in den Renditeberichten, siehe Eintrag darüber.
 - Tests: `tests/test_morgenbrief_export.py` (24, offline).
 
 ## 2026-08-29 — Fehlende Kurse für 28.8. durch abgelaufenes Service-Account-Passwort + stille NaN-Übernahme

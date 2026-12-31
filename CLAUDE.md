@@ -132,6 +132,8 @@ year | a0f5uf_days | a0f5uf_yield | 843002_days | 843002_yield | ...
 
 ### 2025-12-06 - Intelligent Denominator Selection for Yield Calculations
 
+> **Überholt seit 2026-12-31:** Nenner ist jetzt Wert am Vortag + Käufe des Tages, Tagesgeld über Durchschnittsbestand. Siehe `CHANGELOG.md` und `yield_price_day()`, `yield_capital()`, `account_yield_year()`. Test: `python tests/test_rendite.py`
+
 **Problem Solved:**
 - Extreme yield percentages (100%+) occurred on first trading days and during depot transfers
 - Traditional formula `yield = gains_losses / portfolio_value` produced misleading results when portfolio_value was near zero or when large transactions occurred
