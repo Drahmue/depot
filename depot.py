@@ -1099,7 +1099,8 @@ def transaction_value_complete(filename, prices_df, logger):
     Liest die Transaktionswerte je Tag und WKN und ergänzt fehlende mit -(delta * Kurs).
 
     Ohne Ergänzung zählen Bestandsänderungen ohne Transaktionswert (Tagesgeld, Festgeld,
-    wiederangelegte Zinsen) als Kursgewinn. Wird nur für die Renditen verwendet.
+    wiederangelegte Zinsen, Cash) als Kursgewinn. Wird für Gewinnbericht und Renditen verwendet;
+    der Export transaction_value_at_price_day zeigt weiter nur die gebuchten Werte.
 
     Rückgabe:
         DataFrame: MultiIndex (date, wkn), Spalte 'transaction_value_at_price'
@@ -1111,7 +1112,7 @@ def transaction_value_complete(filename, prices_df, logger):
     price = prices_df['price'].reindex(pd.MultiIndex.from_frame(df[['date', 'wkn']])).to_numpy()
     missing = df['transaction_value_at_price'].isna() & (df['delta'].fillna(0) != 0)
     df['transaction_value_at_price'] = df['transaction_value_at_price'].where(~missing, -df['delta'] * price)
-    logger.info(f"Transaktionswerte für Renditen: {int(missing.sum())} fehlende mit Stückzahl x Kurs ergänzt")
+    logger.info(f"Transaktionswerte für Gewinne und Renditen: {int(missing.sum())} fehlende mit Stückzahl x Kurs ergänzt")
     df = df.dropna(subset=['transaction_value_at_price'])
     return df.groupby(['date', 'wkn'])[['transaction_value_at_price']].sum()
 
@@ -2625,18 +2626,18 @@ if __name__ == "__main__":
     export_2D_df_to_excel_format(realized_gains_losses_day_df, (settings or {}).get("Export", {}).get("realized_gains_losses_day_to_excel", {}), logger)
 
     # 7.5. Berechnet Buchgewinne pro Tag aus den Tageswerten und den Transaktionswerten ohne Gebühren und Steuern (Stück Kauf/Verkauf * Kurs)
-    gains_losses_before_fees_taxes_day_df = gains_losses_before_fees_taxes_day(values_day_df, transaction_value_at_price_day_df)
+    # Fehlende Transaktionswerte werden ergänzt (Cash-Gegenbuchungen, Tagesgeld, Festgeld, wiederangelegte Zinsen),
+    # sonst zählen Geldbewegungen als Gewinn oder Verlust
+    transaction_value_complete_df = transaction_value_complete(bookings_filename, prices_df, logger)
+    gains_losses_before_fees_taxes_day_df = gains_losses_before_fees_taxes_day(values_day_df, transaction_value_complete_df)
     export_2D_df_to_excel_format(gains_losses_before_fees_taxes_day_df, (settings or {}).get("Export", {}).get("gains_losses_before_fees_taxes_day_to_excel", {}), logger)
 
     # 7.6. Buchgewinne und mit Gebühren, Steuern, Zinsen/Dividenden zusammenführen
     # gains_losses_after_fees_taxes_day_df
 
     # 7.7. Berechne tägliche Profitabilität pro WKN und Tag
-    # Für die Renditen werden fehlende Transaktionswerte ergänzt (Tagesgeld, Festgeld, wiederangelegte Zinsen)
-    transaction_value_yield_df = transaction_value_complete(bookings_filename, prices_df, logger)
-    gains_losses_yield_df = gains_losses_before_fees_taxes_day(values_day_df, transaction_value_yield_df)
     account_yield_df = account_yield_year(values_day_df, interest_dividends_df, fees_df, taxes_df)
-    yield_excl_div_day_df = yield_day_from_values_day(gains_losses_yield_df, values_day_df, transaction_value_yield_df, prices_df, logger)
+    yield_excl_div_day_df = yield_day_from_values_day(gains_losses_before_fees_taxes_day_df, values_day_df, transaction_value_complete_df, prices_df, logger)
     if yield_excl_div_day_df is not None:
         export_2D_df_to_excel_format(yield_excl_div_day_df, (settings or {}).get("Export", {}).get("yield_excl_div_day_to_excel", {}), logger)
     else:
@@ -2654,12 +2655,12 @@ if __name__ == "__main__":
     try:
         logger.info("Berechne detaillierte Renditekomponenten...")
         yield_components_day_df = yield_components_day(
-            gains_losses_yield_df,
+            gains_losses_before_fees_taxes_day_df,
             fees_df,
             taxes_df,
             interest_dividends_df,
             values_day_df,
-            transaction_value_yield_df,
+            transaction_value_complete_df,
             prices_df,
             logger
         )

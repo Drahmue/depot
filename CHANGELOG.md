@@ -6,13 +6,15 @@
 
 **Neue Rechnung:**
 - Kursrendite (`yield_price_day`) = Kursbewegung des Altbestands (Kurs heute / Kurs gestern − 1) + Handelseffekt / (Wert am Vortag + Käufe). Dividenden, Gebühren, Steuern bezogen auf Wert am Vortag + Käufe (`yield_capital`). Ersetzt die Nenner-Wahl vom 2025-12-06.
-- Fehlende Transaktionswerte werden nur für die Renditen mit −(`delta` × Kurs) ergänzt (`transaction_value_complete`); wiederangelegte Zinsen zählen dort nicht mehr doppelt. `gains_losses_before_fees_taxes_day` und `transaction_value_at_price_day` unverändert.
+- Fehlende Transaktionswerte werden mit −(`delta` × Kurs) ergänzt (`transaction_value_complete`), für die Renditen und für `gains_losses_before_fees_taxes_day`. Cash, CM und FTD haben dort damit keinen Scheingewinn mehr, wiederangelegte Zinsen zählen nicht doppelt. `transaction_value_at_price_day` zeigt weiter nur die gebuchten Werte.
 - Tagesgeld (`YIELD_ACCOUNT_WKNS`): Jahresrendite = Nettozins / Durchschnittsbestand der Tage mit Guthaben im Kalenderjahr, nicht hochgerechnet (`account_yield_year`). Tagesberichte für CM bleiben zeitgewichtet. Festgeld unverändert zeitgewichtet; Zinsen zählen im Jahr der Buchung.
 - `morgenbrief_export.py` nutzt dieselbe Formel (Vorjahr 9,97 % statt 9,99 %).
 
 **Prüfung:** 45 ganzjährig gehaltene Positionen gegen den reinen Kursverlauf, Abstand höchstens 2 Prozentpunkte. Tests: `tests/test_rendite.py` (11, offline).
 
 **Datenkorrektur `bookings.xlsx` (durch Nutzer, geprüft):** Verkäufe A0YEDG, DBX0NJ, A2DWBY vom 12.04.2023 waren netto gebucht, jetzt brutto; DBX0MF 04.09.2025 Zinsen von `transaction_value_at_price` nach `interest_dividends`. **Regel:** Transaktionswert immer brutto (Stück × Ausführungskurs), Steuern und Gebühren nur in ihren Spalten.
+- Weitere Korrekturen: CM-Zinsen und -Steuern (Consors 28.03.2024 und 25.06.2026, FordMoney 31.01.2025, comdirect 31.12.2025, Hamburg 29.10.2026 mit geschätzter Steuer), Leerzeichen in den WKNs A0F5UF und A0RGEN.
+- **Konvention `transaction_value_at_price`:** Wertpapierzeile immer füllen; Entnahme/Einschuss = −`delta`; Cash-Gegenbuchungen sowie Zinsen und Steuern bei CM/FTD dürfen leer bleiben (depot ergänzt), Erträge und Steuern aber immer in `interest_dividends` (brutto) und `taxes`.
 
 ## 2026-12-31 — Übergabe an den Morgenbrief (morgenbrief MB-14)
 
