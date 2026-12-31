@@ -23,7 +23,7 @@ GROUPS = {"etf": m.WERTPAPIERE, "akt": m.WERTPAPIERE, "alt": m.WERTPAPIERE, "cas
 TICKERS = {"etf": "etf.de", "akt": "akt.de", "alt": "alt.de"}
 
 
-def scenario(bookings, last_real="2026-12-29", end="2026-12-30", gaps=()):
+def scenario(bookings, last_real="2026-12-29", end="2026-12-30", gaps=(), income=()):
     """Kurse: etf 100 -> 110 ab Dezember -> 111 am letzten Tag; akt 50; alt 20; cash/guz 1."""
     days = pd.date_range("2025-12-01", end)
     b = pd.DataFrame(bookings, columns=["date", "wkn", "bank", "delta", "tv"])
@@ -39,7 +39,9 @@ def scenario(bookings, last_real="2026-12-29", end="2026-12-30", gaps=()):
     for day, wkn in gaps:
         real.loc[day, wkn] = None
     prices = real.stack().dropna().rename_axis(["date", "wkn"]).to_frame("price")
-    return m.build_handover(values, prices, b, GROUPS, {}, TICKERS)
+    inc = pd.DataFrame(income, columns=["date", "wkn", "betrag"])
+    inc["date"] = pd.to_datetime(inc["date"])
+    return m.build_handover(values, prices, b, GROUPS, {}, TICKERS, inc)
 
 
 BASE = [("2025-12-01", "etf", "a", 10, -1000), ("2025-12-01", "akt", "a", 10, -500), ("2025-12-01", "cash", "a", 500, None)]
@@ -48,7 +50,8 @@ r = scenario(BASE)
 w = r["summen"]["wertpapiere"]
 check("1a Stichtag = letzter Tag mit echten Kursen, nicht Kalendervortag", r["stichtag"] == "2026-12-29")
 check("1b Vergleichstage", r["referenzen"] == {"vortag": "2026-12-28", "vormonat": "2026-11-30", "vorjahr": "2025-12-31"})
-check("1c Vortag nur Kurs", w["vortag"] == {"wert_alt": 1600.0, "veraenderung": 10.0, "kaeufe": 0.0, "verkaeufe": 0.0, "kurseffekt": 10.0})
+check("1c Vortag nur Kurs", w["vortag"] == {"wert_alt": 1600.0, "veraenderung": 10.0, "kaeufe": 0.0, "verkaeufe": 0.0, "kurseffekt": 10.0,
+                                         "rendite": round(10 / 1600, 6)})
 check("1d Cash eigene Gruppe, ohne Kurseffekt", r["summen"]["liquide"]["wert"] == 500 and "kurseffekt" not in r["summen"]["liquide"]["vortag"])
 check("1e keine Warnungen", r["warnungen"] == [])
 
@@ -85,6 +88,20 @@ check("8 einzelner fehlender Kurs wird genannt", r["stichtag"] == "2026-12-29" a
 
 r = scenario(BASE, last_real="2026-12-31", end="2027-01-01")
 check("9 Jahreswechsel: Stichtag 31.12. vergleicht mit 31.12. davor", r["referenzen"]["vorjahr"] == "2025-12-31" and r["referenzen"]["vormonat"] == "2026-11-30")
+
+# Rendite: etf 100 -> 110 (01.12.) -> 111 (29.12.)
+ETF = [("2025-12-01", "etf", "a", 10, -1000)]
+def twr(res, period="vormonat"):
+    return res["summen"]["wertpapiere"][period]["rendite"]
+
+
+check("11a TWR = Kursrendite ohne Umsatz", abs(twr(scenario(ETF)) - 0.11) < 1e-6)
+check("11b Kauf ändert TWR nicht", abs(twr(scenario(ETF + [("2026-12-10", "etf", "a", 90, -9900)])) - 0.11) < 1e-6)
+check("11c Teilverkauf ändert TWR nicht", abs(twr(scenario(ETF + [("2026-12-10", "etf", "a", -9, 990)])) - 0.11) < 1e-6)
+check("11d Ausschüttung zählt mit", abs(twr(scenario(ETF, income=[("2026-12-29", "etf", 11.0)]), "vortag") - 21 / 1100) < 1e-6)
+check("11e Komplettverkauf mit Verlust zählt", abs(twr(scenario(ETF + [("2026-12-10", "etf", "a", -10, 1045)] + BASE[1:2]))
+      - ((1600 / 1500) * (1 - 55 / 1600) - 1)) < 1e-6)
+check("11f Liquide und DC ohne Rendite", "rendite" not in r["summen"]["liquide"]["vortag"] and "rendite" not in r["summen"][m.DC]["vortag"])
 
 with tempfile.TemporaryDirectory() as tmp:
     target = Path(tmp) / "x.json"

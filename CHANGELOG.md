@@ -8,7 +8,9 @@
 - Kauf/Verkauf nach Vorzeichen der Stückzahl; falsches Vorzeichen, fehlender oder unplausibler Transaktionswert → Warnung.
 - Datenkorrektur in `bookings.xlsx` (durch Nutzer): vier Verkäufe hatten einen negativen `transaction_value_at_price` (A0RPWH 06.02. und 13.02., BASF11 und 263529 10.07.2026) und zählten dadurch doppelt als Verlust.
 - Datenkorrektur GUZ* (Deferred Compensation, durch Nutzer, geprüft): `transaction_value_at_price` = −`delta` in allen 48 Zeilen (Einbuchungen 01.03. hatten Plus, 1-€-Buchungen 07.02. und Monatszinsen waren leer). Rendite 2026 nachgerechnet: GUZBASF 4,58 % statt 118,7 %, GUZSUN 0 % statt 200 %. **Regel:** Bei wiederangelegten Zinsen (Betrag in `delta` und `interest_dividends`) immer auch `transaction_value_at_price` = −`delta` eintragen, sonst zählen sie doppelt (Kursgewinn und Ertrag).
-- Tests: `tests/test_morgenbrief_export.py` (18, offline).
+- Rendite der Wertpapiere je Zeitraum (Feld `rendite`): zeitgewichtet, mit Ausschüttungen, nach Gebühren und Steuern; Tagesgewinn / (Wert am Vortag + Käufe).
+- **Offen, nicht geändert:** `yield_components_day()` teilt durch den Wert desselben Tages statt des Vortages; die Jahresrenditen in `profitability_year.xlsx` und `yield_*` fallen dadurch zu niedrig aus (2026 z. B. Xetra-Gold −17,6 % statt −11,4 %, Münchener Rück 5,5 % statt 10,3 %).
+- Tests: `tests/test_morgenbrief_export.py` (24, offline).
 
 ## 2026-08-29 — Fehlende Kurse für 28.8. durch abgelaufenes Service-Account-Passwort + stille NaN-Übernahme
 

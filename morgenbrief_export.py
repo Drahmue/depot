@@ -3,6 +3,8 @@
 mit Käufen, Verkäufen und Kurseffekt, je Gruppe und je Anlage, als JSON-Datei.
 
 Zerlegung:  Wert neu - Wert alt = Käufe - Verkäufe + Kurseffekt
+Rendite:    zeitgewichtet (TWR) nur für Wertpapiere, mit Ausschüttungen, nach Gebühren und Steuern;
+            Tagesrendite = Tagesgewinn / (Wert am Vortag + Käufe des Tages)
 Stichtag:   letzter Handelstag, für den mindestens die Hälfte der gehaltenen Anlagen mit Ticker
             einen echten Kurs hat (um 05:00 fehlt der Vortageskurs manchmal noch).
 """
@@ -36,6 +38,38 @@ def read_bookings(filename: str) -> pd.DataFrame:
     df["wkn"] = df["wkn"].astype(str).str.lower()
     df["bank"] = df["bank"].astype(str).str.lower()
     return df[df["delta"] != 0].reset_index(drop=True)
+
+
+def read_income(filename: str) -> pd.DataFrame:
+    """Liest je Buchung die Summe aus Gebühren, Steuern (beide negativ) und Zinsen/Dividenden."""
+    df = pd.read_excel(filename, usecols=[0, 1, 5, 6, 8])
+    df.columns = ["date", "wkn", "fees", "taxes", "interest_dividends"]
+    df = df.dropna(subset=["date", "wkn"])
+    df["wkn"] = df["wkn"].astype(str).str.lower()
+    df["betrag"] = df[["fees", "taxes", "interest_dividends"]].fillna(0).sum(axis=1)
+    return df.loc[df["betrag"] != 0, ["date", "wkn", "betrag"]].reset_index(drop=True)
+
+
+def time_weighted_return(values: pd.Series, trades: pd.DataFrame, income: pd.DataFrame,
+                         start: pd.Timestamp, end: pd.Timestamp) -> float:
+    """
+    Zeitgewichtete Rendite im Zeitraum (start, end] als Produkt der Tagesrenditen minus 1.
+
+    Käufe und Verkäufe verändern die Rendite nicht. Tage ohne Kapital zählen mit 0.
+    values: Tageswerte (alle Kalendertage); trades: date, kauf, verkauf; income: date, betrag.
+    """
+    days = pd.date_range(start, end)
+    value = values.reindex(days).fillna(0)
+
+    def per_day(df: pd.DataFrame, col: str) -> pd.Series:
+        return df.groupby(pd.to_datetime(df["date"]).dt.normalize())[col].sum().reindex(days).fillna(0).astype(float)
+
+    buy, sell = per_day(trades, "kauf"), per_day(trades, "verkauf")
+    before = value.shift(1)
+    gain = value - before - buy + sell + per_day(income, "betrag")
+    capital = before + buy
+    daily = (gain / capital.where(capital > 0)).iloc[1:].fillna(0)
+    return float((1 + daily).prod() - 1)
 
 
 def price_days(prices: pd.DataFrame, held: list) -> list:
@@ -99,7 +133,7 @@ def classify_bookings(bookings: pd.DataFrame, prices_ffill: pd.Series, groups: d
 
 
 def build_handover(values_day: pd.DataFrame, prices: pd.DataFrame, bookings: pd.DataFrame,
-                   groups: dict, names: dict, tickers: dict, now: datetime = None) -> dict:
+                   groups: dict, names: dict, tickers: dict, income: pd.DataFrame, now: datetime = None) -> dict:
     """
     Berechnet die Übergabe.
 
@@ -108,6 +142,7 @@ def build_handover(values_day: pd.DataFrame, prices: pd.DataFrame, bookings: pd.
         prices: echte Kurse ohne Auffüllen, MultiIndex (date, wkn), Spalte 'price'
         bookings: Ergebnis von read_bookings
         groups, names, tickers: je WKN Gruppe, Name und Ticker (leer = kein Börsenkurs)
+        income: Ergebnis von read_income
     """
     table = values_day["value"].unstack("wkn").sort_index()
     last = table.iloc[-1].fillna(0)
@@ -142,6 +177,9 @@ def build_handover(values_day: pd.DataFrame, prices: pd.DataFrame, bookings: pd.
             t = trades[(trades["date"] > ref) & trades["wkn"].isin(wkns)]
             buy, sell = float(t["kauf"].sum()), float(t["verkauf"].sum())
             result.update(kaeufe=round(buy, 2), verkaeufe=round(sell, 2), kurseffekt=round(diff - buy + sell, 2))
+            result["rendite"] = round(time_weighted_return(
+                table[wkns].fillna(0).sum(axis=1), trades[trades["wkn"].isin(wkns)],
+                income[income["wkn"].isin(wkns)], ref, stichtag), 6)
         return result
 
     def block(wkns: list, group: str) -> dict:
@@ -195,6 +233,7 @@ def export_morgenbrief(settings: dict, values_day_df: pd.DataFrame, instruments_
             read_groups(files["instruments"]),
             instruments_df["instrument_name"].to_dict(),
             tickers,
+            read_income(files["bookings"]),
         )
         write_json(data, export["filename"])
         for text in data["warnungen"]:
