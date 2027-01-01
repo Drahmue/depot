@@ -4,7 +4,9 @@ import numpy as np
 import os
 import sys
 from datetime import datetime, timedelta
-from openpyxl import Workbook
+from copy import copy
+from openpyxl import Workbook, load_workbook
+from openpyxl.worksheet.table import Table, TableStyleInfo
 from openpyxl.utils.dataframe import dataframe_to_rows
 import importlib
 import holidays
@@ -30,6 +32,11 @@ YIELD_MIN_CAPITAL = 0.5
 # Tagesgeld: Jahresrendite = Nettozins / Durchschnittsbestand (Zinsen kommen oft erst nach der Auszahlung)
 YIELD_ACCOUNT_WKNS = ['cm']
 
+# Excel-Tabellenstil, wenn in der ini [Export] table_style fehlt oder ungültig ist
+TABLE_STYLE_DEFAULT = 'TableStyleLight1'
+# In Excel eingebaute Tabellenstile: Gruppe und höchste Nummer
+TABLE_STYLE_GROUPS = {'Light': 21, 'Medium': 28, 'Dark': 11}
+
 
 # ALLGEMEINE FUNKTIONEN
 
@@ -39,7 +46,6 @@ try:
         create_extended_logger,
         ExtendedLogger,
         export_2D_df_to_excel_clean_table,
-        format_excel_as_table_with_freeze,
         format_excel_columns,
         set_working_directory,
         settings_import,
@@ -292,6 +298,75 @@ def function_result(function_name, error_count, warning_count, logger):
     else:
         logger.info(f"{function_name} erfolgreich abgeschlossen.")
 
+def table_style_valid(name):
+    """
+    Prüft den Namen eines eingebauten Excel-Tabellenstils (Groß-/Kleinschreibung egal).
+
+    Rückgabe:
+        str: Name in der Schreibweise von Excel oder None, wenn es den Stil nicht gibt.
+    """
+    for group, highest in TABLE_STYLE_GROUPS.items():
+        for number in range(1, highest + 1):
+            style = f"TableStyle{group}{number}"
+            if str(name).strip().lower() == style.lower():
+                return style
+    return None
+
+
+def table_styles_apply(settings, logger):
+    """
+    Trägt den Tabellenstil in alle Exporte der Einstellungen ein. Vorrang hat "table_style" in der Zeile des
+    Exports, sonst gilt [Export] table_style. Fehlende oder ungültige Angaben werden mit Warnung ersetzt.
+    """
+    exports = (settings or {}).get("Export", {})
+    general = exports.get("table_style")
+    style = table_style_valid(general)
+    if style is None:
+        style = TABLE_STYLE_DEFAULT
+        reason = "fehlt" if general is None else f"ist ungültig: '{general}'"
+        logger.warning(f"[Export] table_style {reason}, verwende {style}")
+
+    for key, export in exports.items():
+        if not isinstance(export, dict):
+            continue
+        own = export.get("table_style")
+        export["table_style"] = table_style_valid(own) or style
+        if own is not None and table_style_valid(own) is None:
+            logger.warning(f"[Export] {key}: table_style ist ungültig: '{own}', verwende {style}")
+
+
+def format_as_table(export, logger):
+    """
+    Formatiert die exportierte Datei als Excel-Tabelle mit dem Stil aus export["table_style"] und fixiert den Kopf.
+    Die Kopfzellen erhalten die Standardschrift: Der Export schreibt sie fett ohne Farbe, das überdeckt sonst die
+    Schriftfarbe des Tabellenstils (schwarz auf schwarz).
+
+    Rückgabe:
+        bool: True bei Erfolg, False bei Fehler.
+    """
+    filename = export.get("filename", "")
+    try:
+        workbook = load_workbook(filename)
+        sheet = workbook.active
+        if sheet.tables:
+            raise ValueError("Die Datei enthält bereits eine Tabelle, der Export wurde nicht neu geschrieben.")
+
+        for cell in sheet[1]:
+            cell.font = copy(workbook._named_styles['Normal'].font)
+
+        table = Table(displayName="Table1", ref=f"A1:{sheet.cell(sheet.max_row, sheet.max_column).coordinate}")
+        table.tableStyleInfo = TableStyleInfo(name=export.get("table_style", TABLE_STYLE_DEFAULT), showFirstColumn=False,
+                                              showLastColumn=False, showRowStripes=True, showColumnStripes=False)
+        sheet.add_table(table)
+        sheet.freeze_panes = "A2"
+        workbook.save(filename)
+        logger.info(f"Datei '{filename}' erfolgreich als Tabelle formatiert.")
+        return True
+    except Exception as e:
+        logger.error(f"Fehler beim Formatieren der Datei '{filename}' als Tabelle: {e}")
+        return False
+
+
 def export_2D_df_to_excel_format(df, export, logger):
     """
     Exportiert einen datframe mit 2D Multindex nach Excel als Tablle mit Formaten
@@ -307,7 +382,7 @@ def export_2D_df_to_excel_format(df, export, logger):
 
     if enabled:
         export_2D_df_to_excel_clean_table(df, filename, logger)
-        format_excel_as_table_with_freeze(filename, logger, table_name="Table1", style_name="TableStyleMedium1", freeze_first_row=True)
+        format_as_table(export, logger)
         format_excel_columns(filename, format_numbers, logger, format_columns)
 
     return
@@ -2495,7 +2570,7 @@ def export_overview(values_day_df, unrealized_gains_losses_day_df, invest_day_df
     if (settings or {}).get("Export", {}).get("overview_month_to_excel", {}).get("enabled", False):
         export_df_to_excel(overview_month_df, (settings or {}).get("Export", {}).get("overview_month_to_excel", {}).get("filename", ""), logger)
     if (settings or {}).get("Export", {}).get("overview_month_to_excel", {}).get("enabled", False):
-        format_excel_as_table_with_freeze((settings or {}).get("Export", {}).get("overview_month_to_excel", {}).get("filename", ""), logger, table_name="Table1", style_name="TableStyleMedium1", freeze_first_row=True)
+        format_as_table((settings or {}).get("Export", {}).get("overview_month_to_excel", {}), logger)
         format_excel_columns((settings or {}).get("Export", {}).get("overview_month_to_excel", {}).get("filename", ""), format_numbers, logger, format_columns)
     
     
@@ -2507,7 +2582,7 @@ def export_overview(values_day_df, unrealized_gains_losses_day_df, invest_day_df
     if (settings or {}).get("Export", {}).get("overview_year_to_excel", {}).get("enabled", False):
         export_df_to_excel(overview_year_df, (settings or {}).get("Export", {}).get("overview_year_to_excel", {}).get("filename", ""), logger)
     if (settings or {}).get("Export", {}).get("overview_year_to_excel", {}).get("enabled", False):
-        format_excel_as_table_with_freeze((settings or {}).get("Export", {}).get("overview_year_to_excel", {}).get("filename", ""), logger, table_name="Table1", style_name="TableStyleMedium1", freeze_first_row=True)
+        format_as_table((settings or {}).get("Export", {}).get("overview_year_to_excel", {}), logger)
         format_excel_columns((settings or {}).get("Export", {}).get("overview_year_to_excel", {}).get("filename", ""), format_numbers, logger, format_columns)
 
     return
@@ -2527,6 +2602,7 @@ if __name__ == "__main__":
     script_name = os.path.splitext(os.path.basename(__file__))[0]
     logger = create_extended_logger(logfile, screen, script_name=script_name)
     logger.info(f"Programm {script_name} wird gestartet")
+    table_styles_apply(settings, logger)
 
     # 2. Instruments
     instruments_df, instruments_region_df, instruments_type_df = instruments_import_and_process(settings, logger)
@@ -2735,7 +2811,6 @@ if __name__ == "__main__":
                     # Direkter Export mit openpyxl (mit Formatierung)
                     try:
                         from openpyxl import Workbook
-                        from openpyxl.worksheet.table import Table, TableStyleInfo
 
                         wb = Workbook()
                         ws = wb.active
@@ -2769,7 +2844,7 @@ if __name__ == "__main__":
 
                         tab = Table(displayName="ProfitabilityYear", ref=table_range)
                         style = TableStyleInfo(
-                            name="TableStyleMedium9",
+                            name=export_config.get("table_style", TABLE_STYLE_DEFAULT),
                             showFirstColumn=False,
                             showLastColumn=False,
                             showRowStripes=True,
@@ -2910,7 +2985,7 @@ if __name__ == "__main__":
         if (settings or {}).get("Export", {}).get("depots_fuer_finance_to_excel", {}).get("enabled", False):
             export_df_to_excel(depots_fuer_finance_df, (settings or {}).get("Export", {}).get("depots_fuer_finance_to_excel", {}).get("filename", ""), logger)
         if (settings or {}).get("Export", {}).get("depots_fuer_finance_to_excel", {}).get("enabled", False):
-            format_excel_as_table_with_freeze((settings or {}).get("Export", {}).get("depots_fuer_finance_to_excel", {}).get("filename", ""), logger)
+            format_as_table((settings or {}).get("Export", {}).get("depots_fuer_finance_to_excel", {}), logger)
             format_excel_columns((settings or {}).get("Export", {}).get("depots_fuer_finance_to_excel", {}).get("filename", ""), ["DD.MM.YY","#,##0.00"], logger, [12,12])
 
     # 22. Übergabe an den Morgenbrief (Wertveränderung gegen Vortag, Vormonat, Vorjahr)

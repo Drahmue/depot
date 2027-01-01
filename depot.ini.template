@@ -19,6 +19,10 @@ provisions = D:\Dataserver\Dummy\Finance_Input\provisions.xlsx
 # True und False müssen groß geschrieben werden, immer doppelte Anführungszeichen verwenden
 # Achtung für Format Angaben: #,##0.0 entspricht #.##,0
 #
+# Tabellenstil aller als Tabelle formatierten Exporte: TableStyleLight1-21, TableStyleMedium1-28, TableStyleDark1-11
+# Abweichung je Export: "table_style": "TableStyleMedium2" in der Zeile des Exports
+table_style = TableStyleLight1
+
 fees_to_excel = {"enabled": True, "filename": "D:\\Dataserver\\Dummy\\Finance_Output\\fees.xlsx", "column_formats": ["DD.MM.YY", "#,##0.00"], "column_widths": [10, 12]}
 gains_losses_before_fees_taxes_day_to_excel = {"enabled": True, "filename": "D:\\Dataserver\\Dummy\\Finance_Output\\gains_losses_before_fees_taxes_day.xlsx", "column_formats": ["DD.MM.YY", "#,##0.00"], "column_widths": [10, 12]}
 instruments_type_to_excel = {"enabled": True, "filename": "D:\\Dataserver\\Dummy\\Finance_Output\\instruments_type_export.xlsx", "column_formats": ["Text", "Text", "0.0%"], "column_widths": [20, 20, 12]}

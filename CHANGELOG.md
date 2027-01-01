@@ -1,5 +1,12 @@
 # Changelog
 
+## 2027-01-01 — Tabellenstil der Excel-Exporte in der ini einstellbar
+
+- **Anlass:** Spaltenköpfe waren schwarz auf schwarz. `TableStyleMedium1` füllt den Kopf schwarz, und der Export schreibt die Köpfe fett ohne Farbe; das überdeckt die weiße Schrift des Stils.
+- Neu in `depot.ini` (Vorlage ergänzt): `[Export] table_style = TableStyleLight1`, gilt für alle als Tabelle formatierten Exporte. Abweichung je Export mit `"table_style": "..."` in dessen Zeile. Fehlt der Eintrag oder gibt es den Stil nicht, gilt `TableStyleLight1` mit Warnung im Log (`table_styles_apply`).
+- `format_as_table` ersetzt `format_excel_as_table_with_freeze` aus ahlib und setzt die Kopfzellen auf die Standardschrift, damit allein der Stil die Schriftfarbe bestimmt.
+- Werte, Zahlenformate und Spaltenbreiten unverändert. Tests: `tests/test_tabellenstil.py` (10, offline).
+
 ## 2026-12-31 — Renditeberichte korrigiert (`profitability_year`, `yield_*`)
 
 **Fehler:** Der Tagesgewinn wurde durch den Wert desselben Tages geteilt statt durch den des Vortages. Das summierte sich, die Jahresrenditen waren meist zu niedrig (2026 z. B. Xetra-Gold −17,6 % statt −11,4 %, BASF 8,5 % statt 16,0 %). Außerdem fiel der Tag eines Komplettverkaufs aus der Rechnung.
